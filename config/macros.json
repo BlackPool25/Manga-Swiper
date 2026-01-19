@@ -1,0 +1,33 @@
+{
+    "version": 1,
+    "macros": [
+        {
+            "id": "manga_next",
+            "name": "Next Page (Point Right)",
+            "gesture": "SWIPE_RIGHT",
+            "fingers": [
+                8,
+                12
+            ],
+            "action": {
+                "type": "key",
+                "value": "right"
+            },
+            "enabled": true
+        },
+        {
+            "id": "manga_prev",
+            "name": "Previous Page (Point Left)",
+            "gesture": "SWIPE_LEFT",
+            "fingers": [
+                8,
+                12
+            ],
+            "action": {
+                "type": "key",
+                "value": "left"
+            },
+            "enabled": true
+        }
+    ]
+}

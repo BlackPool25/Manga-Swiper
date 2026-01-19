@@ -1,0 +1,24 @@
+{
+    "camera": {
+        "device_id": 0,
+        "width": 640,
+        "height": 480
+    },
+    "detection": {
+        "min_detection_confidence": 0.7,
+        "min_tracking_confidence": 0.5,
+        "max_num_hands": 1
+    },
+    "gesture": {
+        "swipe_threshold_percent": 15,
+        "min_tracking_frames": 3
+    },
+    "state_machine": {
+        "cooldown_ms": 500
+    },
+    "debug": {
+        "show_landmarks": true,
+        "show_gesture_state": true,
+        "show_fps": true
+    }
+}

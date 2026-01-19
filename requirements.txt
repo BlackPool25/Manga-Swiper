@@ -1,0 +1,5 @@
+mediapipe>=0.10.14
+opencv-python>=4.9.0
+pynput>=1.7.6
+python-ydotool>=0.1.4
+Pillow>=10.0.0
