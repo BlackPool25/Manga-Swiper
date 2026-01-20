@@ -7,7 +7,9 @@
             "gesture": "SWIPE_RIGHT",
             "fingers": [
                 8,
-                12
+                12,
+                16,
+                20
             ],
             "action": {
                 "type": "key",
@@ -21,7 +23,9 @@
             "gesture": "SWIPE_LEFT",
             "fingers": [
                 8,
-                12
+                12,
+                16,
+                20
             ],
             "action": {
                 "type": "key",
