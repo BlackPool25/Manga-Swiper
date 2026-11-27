@@ -1,157 +1,188 @@
 # Hands-Free Reader Remote — design (project)
 
-Date: 2026-11-27. Status: draft, awaiting human approval.
-Repo: BlackPool25/Manga-Swiper clone at ~/Manga-Swiper (2 commits, 0 stars upstream).
+Date: 2026-11-27. Status: decisions locked, awaiting human approval
+to build.
+Repo: BlackPool25/Manga-Swiper clone at ~/Manga-Swiper (2 commits,
+0 stars upstream). Evidence: 8 research lanes (models, solutions,
+EPUB integration, robustness, ML red-team, UI/UX, false-positive
+red-team, accessibility, systems, privacy).
 
 ## Intent and why
 
-Turn Manga-Swiper into the best hands-free page-turner on Linux for
-reading **while eating**: manga AND epic-length EPUB novels
-(Shadow Slave: 27 MB, 3,257 chapters). Dirty hands, no keyboard, dim
-evening room. Success = finish a meal-time chapter with zero
-misfires and zero touches. Better than SOTA means beating NyandSign
-(browser-only), Wavr (prototype), and MaciejZiel/hand_gesture_control
-(pynput, no EPUB tuning) on exactly one axis: reliable OS-level
-reader control on Wayland.
+The best hands-free page-turner on Linux for reading **while
+eating**: manga AND epic-length EPUB novels (Shadow Slave: 27 MB,
+3,257 chapters). Dirty hands, no keyboard, evening room with lamp.
+Success = finish a meal-time chapter with zero misfires and zero
+touches. Better than SOTA = beating NyandSign (browser-only), Wavr
+(prototype), MaciejZiel/hand_gesture_control (pynput, no EPUB
+tuning) on one axis: reliable OS-level reader control on Wayland.
+
+## Human decisions (locked 2026-11-27)
+
+- v1 acceptance target: **Kavita web, scroll layout** (Shadow Slave
+  already ingested there; PgDn/PgUp keys, never Space).
+- Gesture style: **hybrid** — static holds turn book pages, velocity
+  swipes skim manga.
+- Wake: **reserved pose**, never a command. Default: ILoveYou hold
+  0.5 s wakes (canned, near-zero eating occurrence); palm-cover
+  approach-to-fill 1 s sleeps (no wave — wave = fly-swat
+  collision). Undo: double-fist within 5 s + giant on-screen
+  button.
+- Camera: **Logitech USB primary, laptop cam must also work**
+  (720p path + v4l2-lock path both tested).
+- Lamp assumed (diffuse 4000–5000 K aimed at hands); first-run
+  traffic-light lux gate, red blocks without acknowledgement.
+- uinput path accepted (udev rule + input group + one logout).
+- UI toolkit: **GTK4/Libadwaita** (my call — unanimous evidence:
+  only native-looking option on GNOME; Qt alien + heavy; Tauri
+  unjustified; Tkinter can't do toasts/adaptive/PiP).
+- Eval recordings: **landmark JSONL yes** (no raw video committed).
+- Gates are **hard**: 0 false fires / 3 meal sessions, miss < 5%,
+  p95 < 300 ms; M4 waits on green.
 
 ## Goals / non-goals / anti-goals
 
-Goals: page next/prev + chapter jump + autoscroll toggle in Foliate,
-Readest, Kavita web, KOReader; false fires ≈ 0/hour while eating;
-idle CPU tolerable over a meal; one-command install + autostart.
-Non-goals: browser extension, phone apps, training custom neural
-nets v1, eye/voice modalities v1. Anti-goals: a demo that fires when
-you chew; a second ydotool-daemon babysitting chore; X11-only tricks.
+Goals: next/prev + chapter + autoscroll-toggle in Kavita v1
+(Foliate/Readest/KOReader/Calibre profiles follow); 0 false
+fires/hour eating; ~1 core / 215 MB; one-command install +
+autostart. Non-goals: browser extension, phone apps, learned heads
+v1, voice v1. Anti-goals: fires-when-you-chew demo; ydotool-daemon
+babysitting; X11-only tricks; tray-or-nothing design (GNOME has no
+tray).
 
 ## Constraints
 
-Ubuntu 24.04, default Wayland. Python + one pip wheel (mediapipe,
-opencv). Offline after setup (vendored .task). No root daemon.
-Existing code reuses: config/macro JSON system, Tkinter config UI,
-ydotool backend knowledge (to be replaced).
+Ubuntu 24.04 Wayland (GNOME first, KDE/Sway matrix). Python +
+mediapipe + opencv + evdev + PyGObject. Offline after setup
+(vendored, hash-pinned .task). No root daemon. Reuse: macros.json
+schema (version-bumped, extended), config plumbing. Delete:
+Tkinter widgets, ydotool/pynput backends, IMAGE-mode detector,
+fake confidence values.
 
 ## Approaches considered
 
-1. Use existing tools (NyandSign/Wavr + $30 BT pedal). Zero code,
-   most reliable tonight. Rejected as the build: browser-only, no
-   desktop EPUB, nothing owned.
+1. Use existing tools (NyandSign/Wavr + $30 pedal). Zero code,
+   most reliable tonight. Rejected: browser-only, nothing owned.
 2. **Rebuild as the desktop-grade remote (PICKED).** VIDEO-mode
-   landmarks + velocity swipe FSM + static hold poses, wake gating,
-   evdev key injection, per-app profiles. Fills the real gap:
+   landmarks + calibrated holds + velocity swipe FSM, reserved
+   wake, evdev keys, per-app profiles, GTK4 UI. The unfilled gap:
    OS-level reader gestures on Wayland, tuned for books.
-3. Blink/nod or pedal+gesture hybrid. Fun, least reliable. Parked.
+3. Blink/nod or pedal+gesture hybrid. Parked to M4 experiment.
 
-## Architecture (picked approach)
+## Architecture
 
-Pipeline: v4l2 fixed-exposure capture (640×480, exposure_dynamic_
-framerate off) → MediaPipe HandLandmarker, VIDEO running mode, 1
-hand, CPU delegate (GPU path regresses on Linux Python) → 15–30 fps
-tracking, 5–10 fps pre-hand poll → per-frame: static pose vote +
-wrist/index-tip velocity track → gating stack → macro → uinput key.
+Capture (v4l2 fixed exposure, dynamic-framerate off, 640×480,
+Logitech + laptop paths) → HandLandmarker VIDEO sync, 1 hand
+tracked (num_hands=2 detect-to-veto), CPU delegate → 5 FPS
+downscaled poll, burst 15–30 fps on hand-present → per-frame:
+score gate (presence/handedness thresholds, abstain below) →
+joint-angle + palm-normalized features (never raw-x, never
+wrist-distance; handedness-aware) → EMA + K-of-N vote + velocity
+track → gating stack → macro → evdev UInput (allowlisted keys
+only, named device).
 
-Gating stack (numbers from NyandSign/MaciejZiel, tuned in testing):
-wake pose (open palm) arms 5 s command window, auto-sleep; 5-frame
-consensus + 300 ms dwell; per-gesture cooldown 1.2 s; face-presence
-gate pauses output when user looks away; no_gesture default.
+Gating stack: reserved wake (ILoveYou 0.5 s) → 5 s command window
+→ 5-frame consensus + 300 ms dwell (presets: Steady / Standard /
+Tremor-friendly 800–1200 ms) → stillness gate (wrist velocity
+<through dwell) → face-proximity veto (hand∩face bbox = never
+command) + object-in-hand veto (rigid mass past fingers) +
+face-presence sleep (no-face 5 s, 3-hit hysteresis; Listen-along
+mode disables it for TTS) → per-gesture cooldown 1.2 s. Two hands
+visible = output frozen. Blur meter (Laplacian variance) suppresses
++ OSD "wipe lens". Timing in seconds, never frames.
 
-Key emission: `python-evdev` on `/dev/uinput` (one udev rule, no
-daemon) replacing ydotool subprocess + pynput fallback. Deletes the
-heaviest setup step and works X11 + Wayland (GNOME/KDE/wlroots).
+Vocabulary (default 2 active, rest opt-in): palm-hold = next,
+fist-hold = prev, victory-hold = chapter (remappable off
+two-prong: chopsticks read as victory — highest-damage event),
+thumbs-up double-pump = autoscroll toggle; swipe FSM = manga skim
+only. Single-pose mode ships v1 (one pose = next, long-hold =
+prev) for users who can't form the rest.
 
-Gesture vocabulary (eating-safe, holds over swipes): palm-hold =
-next page; fist-hold = prev page; victory-hold = next chapter;
-thumbs-up = toggle autoscroll (Shift+A in Readest); palm-wave =
-sleep. Swipe velocity FSM kept for manga skim mode only.
+## EPUB integration (v1 = Kavita web scroll)
 
-## EPUB integration (evidence: app docs/source, Nov 2026)
+Emit Page_Down/Page_Up; never Space (menu toggle), never rely on
+Right (intercepted). Chapter: Ctrl+Shift+arrows. F11 fullscreen
+lock; Esc menu-dismiss. F13–F24 emission mapped inside apps'
+bind layers (never stolen). Chapter-loss is the worst damage class:
+chapter gesture needs recurrence (double-pulse), never a single
+hold. Focus guard: suppress keys unless whitelisted reader focused
+(per-compositor active-window check); tray "focus reader" notice.
+Full per-app maps (Foliate/Readest/KOReader/Calibre) retained for
+M2 profiles.
 
-Default: force SCROLL/flow layout once, emit Page_Down/Page_Up —
-never Space. PgDn scrolls the overflow container even when
-paginated handlers lose focus and is native in browsers; Space and
-Right get intercepted (Kavita binds Space to menu toggle;
-toolbars/find-bars swallow both). Manga/fixed-layout stays
-paginated with Right/Left (RTL swapped); webtoon uses Down.
+## UI/UX (GTK4/Libadwaita, no-tray-first)
 
-Per-app map (remappable except Foliate v3 hardcoded): Foliate —
-n/PgDn next, p/PgUp prev, Ctrl+M layout, j/k scroll, no
-autoscroll. Readest — arrows/PgDn next, Alt+arrows chapter,
-Shift+J layout, Shift+A teleprompter auto-scroll that resumes on
-reopen, Shift+V speed-read, T TTS, own remap UI + Page-Turner
-page. Kavita web — Right/Down next, Ctrl+Shift+arrows chapter
-(v0.8.9.40+), ≤5 binds/action, OPDS/Kobo/REST/profiles. KOReader
-— arrows/PgDn views, Autoturn plugin (timed; autoturnplus fork
-adaptive), event_map.lua remaps 200+ actions, kosync. Calibre
-viewer — Space/PgDn next, Ctrl+PgDn sections, Ctrl+Space
-auto-scroll + Alt+Up/Down speed, Piper read-aloud.
+Adw.Application + background flag; AppIndicator only if typelib
+present, else window + persistent notification. Wizard
+(Adw.Carousel, ~3 min): defaults → udev install + live F24 test →
+camera pick + exposure lock → light traffic light → wake-teach
+(silhouette, 3×1 s; "learning your kitchen, not the pose") →
+test-fire into Kavita (worked / too slow / too jumpy adjust one
+number) → autostart on. Daily: 3 states (awake / command-window
+countdown / sleeping), PiP (skeleton + wake arc + single
+confidence bar, drag-corner, X collapses), Adw.Toast + border
+flash on trigger, 5-s Undo everywhere. Settings: 7 visible rows,
+Tuning expander with reset-to-meal-tested-default. "It misfired at
+dinner" replays logged landmarks, suggests one slider move.
+Targets ≥ 96 px; gesture-only mid-meal (wake/command/sleep/undo).
 
-Pro move: emit F13–F24/media keys, mapped inside each app's bind
-layer — never stolen by browsers/GTK. Spare gestures: F11
-fullscreen lock, Esc menu-dismiss/refocus.
+## Robustness / systems
 
-Focus pitfalls: click reading pane once after load; Esc before
-page keys; fullscreen + idle-inhibit; verify Foliate
-section-change focus (#1318) and KOReader image-viewer PgDn=zoom.
+Worker split (inference child + supervisor; native crash ≠ dead
+remote), systemd Restart=always + WatchdogSec + sd_notify, camera
+monitor (fail counter → re-enumerate, reset ts base), EBUSY as
+first-class state (backoff, "camera busy" tray, no v4l2loopback
+tee v1), logind sleep/lock hooks (stop capture, re-init on
+resume; pause on lock), idle-inhibit only while armed, no preview
+render in production, 60-min power soak measured into doc,
+update manifest (sha256 .task + version check; .deb + apt
+preferred over AppImage for updates).
 
-## Robustness (evidence: lane research, Nov 2026)
+## Privacy (non-negotiable, in README)
 
-Presence gating: BlazeFace short-range FaceDetector at 2–5 FPS on
-downscaled frames (~5–15 ms x86, <5% core); no-face-for-5 s with
-3-hit wake hysteresis sleeps hand inference. No extra hardware.
+Video never leaves machine, never saved without explicit record;
+camera visibly off when asleep (LED off, VideoCapture released,
+killswitch respected, start-asleep); no network/telemetry/accounts
+post-setup (single pinned model fetch). JSONL: quantized,
+wrist-relative, user-data dir 0600, opt-in, purge command, never
+committed (*.jsonl/*.mp4 gitignored). Model vendored + SHA-256
+fail-closed (fix hand_detector.py urllib hole M1). uinput: 0660 +
+uaccess, minimal allowlist, named device, documented uninstall.
 
-Low light: fix exposure first — v4l2-ctl disable
-exposure_auto_priority (dynamic-framerate drop destroys gesture
-timing), lock exposure_absolute≈250/gain≈80; CLAHE on L-channel
-only (~1–2 ms, modest gain, does not rescue <10 lux); diffuse
-4000–5000 K lamp behind/above camera aimed at hands. IR only if
-lights-out required.
+## Accessibility (v1 acceptance)
 
-Input: python-evdev UInput directly (sub-ms, no daemon) with
-exactly the emitted keys declared (else libinput misclassifies);
-udev rule KERNEL=="uinput" GROUP=input MODE=0660 TAG+=uaccess +
-modules-load + input group (top install-failure point — test on
-fresh Ubuntu VM first). uinput works under every Wayland
-compositor incl. GNOME, unlike wtype/kwtype/X11 pynput.
+Single-pose mode; timing presets ≥10× range; stratified eval
+(skin tone × lux reported, never pooled); slow-swipe + small-hand
+pass; left-hand parity 5%; listen-along mode; off-axis setup
+overlay; cold-start <3 min no manual. Ladder: gesture →
+single-pose → pedal/auto-scroll profile → TTS; total vision
+failure still reads.
 
-Idle CPU: 5 FPS VIDEO-mode poll (detect_for_video, monotonic ts,
-CAP_PROP_BUFFERSIZE=1 grab/retrieve), burst to full-res on
-hand-present, sleep after 2 s handless. Avoid LIVE_STREAM
-(auto-drops, timestamp stall bugs).
+## Verification (hard gates)
 
-Packaging: uv for dev, pinned pip + Python ≤3.12 for users
-(MediaPipe lags new CPython); AppImage/.deb over Flatpak (no
-uinput portal, camera portal pain); systemd user unit autostart;
-pystray tray optional with headless fallback (GNOME needs the
-AppIndicator extension).
-
-Evaluation: copy p4ralyn/handwave — pure recognizer
-push(landmarks)→Event, record landmark JSONL (~50 KB/min,
-privacy-safe, committable), filename=label, hard negatives are
-field eating recordings; metrics false fires/hour primary, miss
-rate, p95 latency; sweep thresholds programmatically; invariants
-(distance-normalize, seconds-not-frames, rotation-tolerant).
-
-## Verification
-
-Replay harness from day one: record eating-session videos (hard
-negatives: chewing, reaching, wiping), replay through pipeline,
-metrics = false fires/hour (target 0 over 3 sessions) + miss rate
-< 5% + p95 trigger latency < 300 ms. Every gating number must move
-these metrics or be deleted. Performance: ~1 busy core @ 640×480,
-215 MB RAM ceiling; low-light is the known dominant error — desk
-lamp + presence-confidence gate required, no dark-room promises.
+handwave-pattern harness: pure recognizer push(landmarks)→Event;
+corpus = labeled eating hard negatives (chew, reach, wipe, drink,
+glasses, talking-hands, kid-cross, utensil-hold, steam-lens);
+scripted dinner (5 reaches, 3 drinks, 2 wipes, glasses, 2-min
+talking, crosser) must yield 0 fires; sweep dwell/consensus/
+cooldown/stillness programmatically, ship the knee; two clean
+unscripted family-meal soaks gate M1. Metrics: 0 fires/3
+sessions, miss <5%, p95 <300 ms, ~1 core / 215 MB.
 
 ## Milestones
 
-M1 engine swap (VIDEO mode + evdev, swipe FSM, wake+cooldown) with
-replay harness. M2 vocabulary + per-app EPUB profiles + tray/PiP
-preview. M3 packaging (uv, systemd user unit, udev rule installer)
-+ docs. M4 (only on M1–M3 green): temporal-head training on logged
-landmarks, blink/nod experiment.
+M1 engine (VIDEO + score-gated joint-angle classifier + velocity
+FSM + reserved wake + all vetoes + evdev + replay harness) green
+on Kavita/Shadow Slave. M2 vocabulary + single-pose + per-app
+profiles + GTK4 UI/wizard/PiP/undo. M3 packaging (uv, udev
+installer + F24 test, systemd unit, .deb, manifest) + docs. M4
+(only all-green): temporal head on logged landmarks, blink/nod
+spike.
 
-## Risks / open questions
+## Risks
 
-Dim-room recall drop (>39% in literature) — lamp required.
-Wayland compositor quirks for uinput (test GNOME/KDE/Sway).
-Model Maker deprecated — no custom static poses v1; holds mapped
-from canned 7 + rules. Human call needed: default target reader
-(Recommend: Readest scrolled + auto-scroll) and wake pose choice.
+Dim-room recall cliff (lamp load-bearing until stratified eval
+proves otherwise); palm-detector gap for darker skin in dim light
+may exceed thresholds; GNOME active-window query needs Shell
+extension or suppression fallback; uinput install UX is the top
+drop-off risk — fresh-VM test before M3.
