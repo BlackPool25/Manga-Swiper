@@ -63,17 +63,72 @@ next page; fist-hold = prev page; victory-hold = next chapter;
 thumbs-up = toggle autoscroll (Shift+A in Readest); palm-wave =
 sleep. Swipe velocity FSM kept for manga skim mode only.
 
-## EPUB integration
+## EPUB integration (evidence: app docs/source, Nov 2026)
 
-Universal key: PageDown/PageUp + Space. Per-app map: Foliate —
-PgDn/space next, PgUp prev (vim j/k/h/l also); Readest — scrolled
-mode + Shift+A teleprompter (session resumes across reopen!),
-Shift+J toggles layout, paginated best for prose; Kavita web —
-arrows/space, prefer scroll layout with gesture remote; KOReader —
-LPgFwd/LPgBack codes, AutoTurn/autoturnplus precedent for timed
-turn. Profiles per app (reader vs browser) with per-action
-cooldowns; focus rule: keys go to focused window, remote Pensieve
-tray shows target + "click reader first" hint on misfire.
+Default: force SCROLL/flow layout once, emit Page_Down/Page_Up —
+never Space. PgDn scrolls the overflow container even when
+paginated handlers lose focus and is native in browsers; Space and
+Right get intercepted (Kavita binds Space to menu toggle;
+toolbars/find-bars swallow both). Manga/fixed-layout stays
+paginated with Right/Left (RTL swapped); webtoon uses Down.
+
+Per-app map (remappable except Foliate v3 hardcoded): Foliate —
+n/PgDn next, p/PgUp prev, Ctrl+M layout, j/k scroll, no
+autoscroll. Readest — arrows/PgDn next, Alt+arrows chapter,
+Shift+J layout, Shift+A teleprompter auto-scroll that resumes on
+reopen, Shift+V speed-read, T TTS, own remap UI + Page-Turner
+page. Kavita web — Right/Down next, Ctrl+Shift+arrows chapter
+(v0.8.9.40+), ≤5 binds/action, OPDS/Kobo/REST/profiles. KOReader
+— arrows/PgDn views, Autoturn plugin (timed; autoturnplus fork
+adaptive), event_map.lua remaps 200+ actions, kosync. Calibre
+viewer — Space/PgDn next, Ctrl+PgDn sections, Ctrl+Space
+auto-scroll + Alt+Up/Down speed, Piper read-aloud.
+
+Pro move: emit F13–F24/media keys, mapped inside each app's bind
+layer — never stolen by browsers/GTK. Spare gestures: F11
+fullscreen lock, Esc menu-dismiss/refocus.
+
+Focus pitfalls: click reading pane once after load; Esc before
+page keys; fullscreen + idle-inhibit; verify Foliate
+section-change focus (#1318) and KOReader image-viewer PgDn=zoom.
+
+## Robustness (evidence: lane research, Nov 2026)
+
+Presence gating: BlazeFace short-range FaceDetector at 2–5 FPS on
+downscaled frames (~5–15 ms x86, <5% core); no-face-for-5 s with
+3-hit wake hysteresis sleeps hand inference. No extra hardware.
+
+Low light: fix exposure first — v4l2-ctl disable
+exposure_auto_priority (dynamic-framerate drop destroys gesture
+timing), lock exposure_absolute≈250/gain≈80; CLAHE on L-channel
+only (~1–2 ms, modest gain, does not rescue <10 lux); diffuse
+4000–5000 K lamp behind/above camera aimed at hands. IR only if
+lights-out required.
+
+Input: python-evdev UInput directly (sub-ms, no daemon) with
+exactly the emitted keys declared (else libinput misclassifies);
+udev rule KERNEL=="uinput" GROUP=input MODE=0660 TAG+=uaccess +
+modules-load + input group (top install-failure point — test on
+fresh Ubuntu VM first). uinput works under every Wayland
+compositor incl. GNOME, unlike wtype/kwtype/X11 pynput.
+
+Idle CPU: 5 FPS VIDEO-mode poll (detect_for_video, monotonic ts,
+CAP_PROP_BUFFERSIZE=1 grab/retrieve), burst to full-res on
+hand-present, sleep after 2 s handless. Avoid LIVE_STREAM
+(auto-drops, timestamp stall bugs).
+
+Packaging: uv for dev, pinned pip + Python ≤3.12 for users
+(MediaPipe lags new CPython); AppImage/.deb over Flatpak (no
+uinput portal, camera portal pain); systemd user unit autostart;
+pystray tray optional with headless fallback (GNOME needs the
+AppIndicator extension).
+
+Evaluation: copy p4ralyn/handwave — pure recognizer
+push(landmarks)→Event, record landmark JSONL (~50 KB/min,
+privacy-safe, committable), filename=label, hard negatives are
+field eating recordings; metrics false fires/hour primary, miss
+rate, p95 latency; sweep thresholds programmatically; invariants
+(distance-normalize, seconds-not-frames, rotation-tolerant).
 
 ## Verification
 
