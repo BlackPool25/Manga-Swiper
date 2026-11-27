@@ -1,146 +1,97 @@
-"""
-State Machine Module
-Manages gesture detection states with debouncing and cooldown.
-"""
+"""Wake-gated command router with vetoes, cooldown, and undo memory.
 
-from enum import Enum
-from dataclasses import dataclass
-from typing import Optional, Callable
+Reserved-wake design: ILoveYou hold wakes (5 s command window);
+ILoveYou again within 5 s of a page command = UNDO (inverse keys).
+Vetoes: unfocused reader, face overlap, object in hand, 2+ hands,
+blur. Emits Action (key names), never touches hardware.
+"""
+from __future__ import annotations
 import time
+from dataclasses import dataclass, field
 
-from .gesture_classifier import GestureType, GestureResult
+from .recognizer import Event
 
+NEXT_KEYS = ["pagedown"]
+PREV_KEYS = ["pageup"]
+CHAPTER_KEYS = ["ctrl", "shift", "right"]
+AUTOSCROLL_KEYS = ["ctrl", "b"]  # Kavita v1: bookmark (useful, harmless)
+INVERSE = {"NEXT": PREV_KEYS, "PREV": NEXT_KEYS}
 
-class GestureState(Enum):
-    """States for the gesture recognition FSM."""
-    IDLE = "idle"           # Waiting for gesture
-    TRACKING = "tracking"   # Fingers detected, tracking movement
-    TRIGGERED = "triggered" # Gesture recognized, executing action
-    COOLDOWN = "cooldown"   # Waiting before allowing re-trigger
+COMMAND_EVENTS = {"NEXT", "PREV", "CHAPTER", "AUTOSCROLL"}
 
 
 @dataclass
-class StateInfo:
-    """Information about the current state."""
-    state: GestureState
-    gesture: Optional[GestureType]
-    time_in_state_ms: float
-    cooldown_remaining_ms: float
+class Context:
+    face_bbox: tuple | None = None   # (x0, y0, x1, y1) normalized
+    hand_bbox: tuple | None = None
+    object_mass: float = 0.0         # 0..1 rigid mass past fingers
+    hand_count: int = 1
+    blur: float = 100.0              # Laplacian variance; <25 = suppress
+    focused: bool = True
+    ts: float = 0.0
 
 
-class GestureStateMachine:
-    """
-    Finite State Machine for managing gesture detection with debouncing.
-    
-    State Transitions:
-    - IDLE → TRACKING: Fingers detected
-    - TRACKING → TRIGGERED: Gesture threshold exceeded
-    - TRIGGERED → COOLDOWN: Action executed (immediate)
-    - COOLDOWN → IDLE: Cooldown timer expired
-    - TRACKING → IDLE: Fingers no longer detected
-    """
-    
-    def __init__(self, cooldown_ms: float = 500.0):
-        """
-        Initialize the state machine.
-        
-        Args:
-            cooldown_ms: Time in milliseconds to wait before allowing re-trigger
-        """
-        self.cooldown_ms = cooldown_ms
-        
-        self._state = GestureState.IDLE
-        self._state_enter_time = time.time()
-        self._last_gesture: Optional[GestureType] = None
-        self._cooldown_start_time: float = 0.0
-        
-        # Callback for when a gesture is triggered
-        self._on_trigger: Optional[Callable[[GestureType], None]] = None
-    
-    @property
-    def state(self) -> GestureState:
-        """Current state of the machine."""
-        return self._state
-    
-    @property
-    def last_gesture(self) -> Optional[GestureType]:
-        """Last triggered gesture."""
-        return self._last_gesture
-    
-    def set_trigger_callback(self, callback: Callable[[GestureType], None]):
-        """Set callback function to execute when gesture is triggered."""
-        self._on_trigger = callback
-    
-    def _change_state(self, new_state: GestureState):
-        """Change to a new state and record entry time."""
-        self._state = new_state
-        self._state_enter_time = time.time()
-    
-    def update(self, gesture_result: GestureResult) -> StateInfo:
-        """
-        Update the state machine with a new gesture result.
-        
-        Args:
-            gesture_result: Result from the gesture classifier
-            
-        Returns:
-            StateInfo with current state information
-        """
-        current_time = time.time()
-        time_in_state = (current_time - self._state_enter_time) * 1000  # Convert to ms
-        
-        # Calculate cooldown remaining
-        cooldown_remaining = 0.0
-        if self._state == GestureState.COOLDOWN:
-            elapsed = (current_time - self._cooldown_start_time) * 1000
-            cooldown_remaining = max(0.0, self.cooldown_ms - elapsed)
-        
-        # State transitions
-        if self._state == GestureState.IDLE:
-            # Check if we have fingers to track
-            if gesture_result.fingers_extended:
-                self._change_state(GestureState.TRACKING)
-        
-        elif self._state == GestureState.TRACKING:
-            # Check if fingers are still extended
-            if not gesture_result.fingers_extended:
-                self._change_state(GestureState.IDLE)
-            # Check if a gesture was detected
-            elif gesture_result.gesture is not None and gesture_result.gesture != GestureType.NONE:
-                # Only trigger for swipe gestures
-                if gesture_result.gesture.value.startswith("SWIPE"):
-                    self._last_gesture = gesture_result.gesture
-                    self._change_state(GestureState.TRIGGERED)
-                    
-                    # Execute callback
-                    if self._on_trigger:
-                        self._on_trigger(gesture_result.gesture)
-                    
-                    # Immediately transition to cooldown
-                    self._cooldown_start_time = current_time
-                    self._change_state(GestureState.COOLDOWN)
-        
-        elif self._state == GestureState.TRIGGERED:
-            # This state is transient, should immediately go to cooldown
-            self._cooldown_start_time = current_time
-            self._change_state(GestureState.COOLDOWN)
-        
-        elif self._state == GestureState.COOLDOWN:
-            # Check if cooldown has expired
-            elapsed = (current_time - self._cooldown_start_time) * 1000
-            if elapsed >= self.cooldown_ms:
-                self._change_state(GestureState.IDLE)
-                cooldown_remaining = 0.0
-        
-        return StateInfo(
-            state=self._state,
-            gesture=self._last_gesture,
-            time_in_state_ms=time_in_state,
-            cooldown_remaining_ms=cooldown_remaining
-        )
-    
-    def reset(self):
-        """Reset the state machine to IDLE."""
-        self._state = GestureState.IDLE
-        self._state_enter_time = time.time()
-        self._last_gesture = None
+@dataclass
+class Action:
+    kind: str  # "keys"
+    keys: list
+    undo: bool = False
+    label: str = ""
+
+
+@dataclass
+class Tunables:
+    cooldown_s: float = 1.2
+    wake_window_s: float = 5.0
+    undo_window_s: float = 5.0
+    min_blur: float = 25.0
+    max_object_mass: float = 0.35
+
+
+class Gate:
+    def __init__(self, tunables: Tunables | None = None):
+        self.t = tunables or Tunables()
+        self._awake_until = 0.0
+        self._cooldown_until: dict[str, float] = {}
+        self._last_cmd: tuple[str, float] | None = None  # (type, ts)
+
+    def _overlaps(self, a, b) -> bool:
+        if not a or not b:
+            return False
+        return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+    def update(self, event: Event | None, ctx: Context) -> Action | None:
+        now = ctx.ts
+        if event is None:
+            return None
+        if not ctx.focused or ctx.hand_count >= 2 or ctx.blur < self.t.min_blur:
+            return None
+        if self._overlaps(ctx.hand_bbox, ctx.face_bbox):
+            return None
+        if ctx.object_mass > self.t.max_object_mass:
+            return None
+
+        if event.type == "WAKE":
+            # undo shortcut: wake pose right after a command reverses it
+            if self._last_cmd and now - self._last_cmd[1] <= self.t.undo_window_s:
+                prev, _ = self._last_cmd
+                if prev in INVERSE:
+                    self._last_cmd = None
+                    self._awake_until = 0.0
+                    return Action("keys", INVERSE[prev], undo=True,
+                                  label=f"undo-{prev.lower()}")
+            self._awake_until = now + self.t.wake_window_s
+            return None
+
+        if event.type not in COMMAND_EVENTS:
+            return None
+        if now > self._awake_until:
+            return None  # asleep: commands need a wake first
+        if now < self._cooldown_until.get(event.type, 0.0):
+            return None
+        self._cooldown_until[event.type] = now + self.t.cooldown_s
+        self._last_cmd = (event.type, now)
+        keys = {"NEXT": NEXT_KEYS, "PREV": PREV_KEYS,
+                "CHAPTER": CHAPTER_KEYS,
+                "AUTOSCROLL": AUTOSCROLL_KEYS}[event.type]
+        return Action("keys", keys, label=event.type.lower())

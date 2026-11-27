@@ -1,155 +1,132 @@
 #!/usr/bin/env python3
+"""Hands-free reader remote: webcam gestures -> reader keys.
+
+Headless by default. --preview shows the OpenCV window (debug).
 """
-Gesture Recognition - Headless Mode
-Run gesture recognition without the configuration UI.
-"""
+from __future__ import annotations
+import argparse
+import json
+import time
+from pathlib import Path
 
 import cv2
-import json
-import argparse
-from pathlib import Path
-import sys
 
 from src.hand_detector import HandDetector
-from src.gesture_classifier import GestureClassifier, GestureType
-from src.state_machine import GestureStateMachine
-from src.input_controller import InputController, SetupError
-from src.macro_manager import MacroManager
-from src.visualizer import Visualizer
+from src.features import extract, Smoother
+from src.recognizer import Recognizer, RecognizerConfig, Scores
+from src.state_machine import Gate, Context, Tunables
+from src.presence import PresenceGate, FaceDetector
+from src.focus import is_reader_focused
+from src.evdev_output import EvdevOutput
+from src.worker import run_supervised, CameraMonitor
 
 
-def load_settings(config_path: Path) -> dict:
-    """Load settings from JSON file."""
-    if config_path.exists():
-        with open(config_path, 'r') as f:
-            return json.load(f)
-    return {}
+def load_tunables() -> tuple[RecognizerConfig, Tunables, PresenceGate]:
+    cfg = Path.home() / ".config" / "manga-swiper" / "settings.json"
+    d = json.loads(cfg.read_text()) if cfg.exists() else {}
+    g = d.get("gating", {})
+    return (RecognizerConfig(dwell_s=g.get("dwell_s", 0.3)),
+            Tunables(cooldown_s=g.get("cooldown_s", 1.2)),
+            PresenceGate())
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Gesture-based manga reader control")
-    parser.add_argument("--no-preview", action="store_true", 
-                       help="Run without video preview window")
-    parser.add_argument("--camera", type=int, default=None,
-                       help="Camera device ID (default: from config)")
-    args = parser.parse_args()
-    
-    # Load configuration
-    config_dir = Path(__file__).parent / "config"
-    settings = load_settings(config_dir / "settings.json")
-    
-    # Get settings with defaults
-    camera_id = args.camera if args.camera is not None else settings.get("camera", {}).get("device_id", 0)
-    detection_conf = settings.get("detection", {}).get("min_detection_confidence", 0.7)
-    tracking_conf = settings.get("detection", {}).get("min_tracking_confidence", 0.5)
-    swipe_threshold = settings.get("gesture", {}).get("swipe_threshold_percent", 15)
-    cooldown_ms = settings.get("state_machine", {}).get("cooldown_ms", 500)
-    show_debug = settings.get("debug", {})
-    
-    print(f"🖐️ Gesture Recognition Starting...")
-    print(f"   Camera: {camera_id}")
-    print(f"   Detection confidence: {detection_conf}")
-    print(f"   Swipe threshold: {swipe_threshold}%")
-    print(f"   Cooldown: {cooldown_ms}ms")
-    
-    # Initialize components
+def child_main(camera: int, preview: bool):
+    rec_cfg, tun, presence = load_tunables()
+    out = EvdevOutput()
+    gate = Gate(tun)
+    rec = Recognizer(rec_cfg)
+    smooth = Smoother()
+    hand_det = HandDetector()
+    face_det = None
+    cap = cv2.VideoCapture(camera)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    mon = CameraMonitor()
+    ts_ms = 0
+    last_focus_check, focused = 0.0, True
+    last_face_check = 0.0
+    face_boxes: list = []
+    print("Reader remote running. Sleep pose (palm-cover) to stop output.")
     try:
-        input_controller = InputController()
-        print(f"   {input_controller.get_backend_info()}")
-    except SetupError as e:
-        print(f"\n❌ Input setup failed:\n{e}")
-        sys.exit(1)
-    
-    hand_detector = HandDetector(
-        min_detection_confidence=detection_conf,
-        min_tracking_confidence=tracking_conf
-    )
-    
-    gesture_classifier = GestureClassifier(
-        swipe_threshold_percent=swipe_threshold
-    )
-    
-    state_machine = GestureStateMachine(cooldown_ms=cooldown_ms)
-    
-    macro_manager = MacroManager(config_dir / "macros.json")
-    print(f"   Loaded {len(macro_manager.get_enabled_macros())} enabled macros")
-    
-    visualizer = Visualizer(
-        show_landmarks=show_debug.get("show_landmarks", True),
-        show_gesture_state=show_debug.get("show_gesture_state", True),
-        show_fps=show_debug.get("show_fps", True)
-    )
-    
-    # Gesture trigger callback
-    def on_gesture_triggered(gesture: GestureType):
-        # Find matching macro
-        macro = macro_manager.match_gesture(
-            gesture, 
-            gesture_classifier._last_extended_fingers
-        )
-        
-        if macro:
-            print(f"🎯 {macro.name}: {gesture.value} → {macro.action.value}")
-            if macro.action.type == "key":
-                input_controller.press_key(macro.action.value)
-    
-    state_machine.set_trigger_callback(on_gesture_triggered)
-    
-    # Open camera
-    cap = cv2.VideoCapture(camera_id)
-    if not cap.isOpened():
-        print(f"\n❌ Failed to open camera {camera_id}")
-        print("   Try: python tests/test_camera.py")
-        sys.exit(1)
-    
-    # Set camera resolution
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, settings.get("camera", {}).get("width", 640))
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, settings.get("camera", {}).get("height", 480))
-    
-    print("\n✅ Ready! Press 'q' to quit.\n")
-    
-    try:
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                print("Failed to grab frame")
-                break
-            
-            # Flip frame for mirror effect
+        while True:
+            ok, frame = cap.read()
+            if mon.note(ok) == "reopen":
+                cap.release()
+                cap = cv2.VideoCapture(camera)
+                ts_ms = 0
+                continue
+            if not ok:
+                time.sleep(0.5)
+                continue
             frame = cv2.flip(frame, 1)
-            
-            # Detect hand
-            hand_data = hand_detector.detect(cv2.flip(frame, 1))  # Un-flip for detection
-            
-            # Classify gesture
-            # Get required fingers from first enabled macro matching current gesture
-            required_fingers = None
-            for macro in macro_manager.get_enabled_macros():
-                if macro.fingers:
-                    required_fingers = macro.fingers
+            now = time.monotonic()
+            ts_ms += 66
+
+            if now - last_face_check > 0.4:
+                last_face_check = now
+                try:
+                    face_det = face_det or FaceDetector()
+                    face_boxes = face_det.detect(frame, ts_ms)
+                except Exception:
+                    face_boxes = []
+            if not presence.update(bool(face_boxes), now):
+                time.sleep(0.2)
+                continue
+
+            hands = hand_det.detect_for_video(frame, ts_ms)
+            if not hands:
+                time.sleep(0.2)  # 5 FPS idle poll
+                smooth.reset()
+                continue
+            h = hands[0]
+            lm = smooth.update(h.landmarks)
+            feat = extract(lm, h.handedness)
+            if feat is None:
+                continue
+            scores = Scores(presence=h.presence_score,
+                            handedness=h.handedness_score)
+            ev = rec.push(feat, scores, now)
+            if ev is None:
+                continue
+            if now - last_focus_check > 2.0:
+                last_focus_check = now
+                focused = is_reader_focused()
+            import numpy as np
+            hb = None
+            if lm:
+                xs = [p[0] for p in lm]
+                ys = [p[1] for p in lm]
+                hb = (min(xs), min(ys), max(xs), max(ys))
+            ctx = Context(
+                face_bbox=face_boxes[0] if face_boxes else None,
+                hand_bbox=hb, hand_count=len(hands),
+                blur=float(cv2.Laplacian(
+                    cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                    cv2.CV_64F).var()),
+                focused=focused, ts=now)
+            act = gate.update(ev, ctx)
+            if act is not None:
+                out.emit(act.keys)
+                print(f"-> {'+'.join(act.keys)}"
+                      f"{' (undo)' if act.undo else ''}")
+            if preview:
+                cv2.imshow("reader-remote", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
-            
-            gesture_result = gesture_classifier.classify(hand_data, required_fingers)
-            
-            # Update state machine
-            state_info = state_machine.update(gesture_result)
-            
-            # Draw visualization
-            if not args.no_preview:
-                frame = visualizer.draw(frame, hand_data, gesture_result, state_info)
-                cv2.imshow("Gesture Recognition", frame)
-                
-                if cv2.waitKey(1) & 0xFF == ord('q'):
-                    break
-    
-    except KeyboardInterrupt:
-        print("\n\n👋 Interrupted by user")
-    
     finally:
         cap.release()
         cv2.destroyAllWindows()
-        hand_detector.close()
-        print("Gesture recognition stopped.")
+        hand_det.close()
+        out.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--preview", action="store_true")
+    args = ap.parse_args()
+    raise SystemExit(run_supervised(child_main, args.camera, args.preview))
 
 
 if __name__ == "__main__":

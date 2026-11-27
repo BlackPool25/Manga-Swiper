@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Reader Remote
+Comment=Hands-free page turner for manga and EPUBs
+Exec=/home/shreyas/Manga-Swiper/.venv/bin/python /home/shreyas/Manga-Swiper/ui/reader_remote.py
+Icon=input-tablet
+Terminal=false
+Categories=Utility;Accessibility;

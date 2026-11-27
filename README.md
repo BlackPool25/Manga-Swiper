@@ -1,67 +1,44 @@
-# Gesture-Based Manga Reader Navigation
+# Reader Remote (was Manga-Swiper)
 
-Control your manga reader with hand gestures! No keyboard needed.
+Hands-free page-turner for manga **and** EPUB novels while eating.
+Webcam gestures → OS keys. Linux + Wayland native via `/dev/uinput`.
 
-## Features
-
-- 🖐️ **Two-finger swipe** for page navigation (left/right)
-- ⚙️ **Configuration GUI** to customize gestures and actions
-- 🎯 **Low latency** (<200ms response time)
-- 🐧 **Ubuntu 24.04** with X11 and Wayland support
-
-## Quick Start
-
-```bash
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# For Wayland users (Ubuntu 24.04 default)
-sudo apt install ydotool
-sudo systemctl enable --now ydotool
-
-# Launch configuration UI
-python config_ui.py
-
-# Or run headless (after configuring)
-python main.py
-```
-
-## Default Gestures
-
-| Gesture | Action | Description |
-|---------|--------|-------------|
-| Two-finger swipe left | Right Arrow | Next page |
-| Two-finger swipe right | Left Arrow | Previous page |
-
-## Configuration
-
-Run `python config_ui.py` to open the settings interface:
-
-- **Settings Tab**: Camera selection, detection sensitivity
-- **Macro Editor**: Add/edit gesture-to-action mappings
-- **Test Tab**: Live preview with gesture detection
-
-## Requirements
-
-- Python 3.10+
-- USB Webcam (tested with Logitech)
-- Ubuntu 24.04 (X11 or Wayland)
-
-## Project Structure
+## Quick start
 
 ```
-├── src/                    # Core modules
-├── ui/                     # Tkinter GUI
-├── config/                 # Settings and macros
-├── tests/                  # Validation scripts
-├── main.py                 # Headless mode
-└── config_ui.py            # Configuration GUI
+uv venv --python 3.12 .venv && uv pip install -r requirements.txt
+python scripts/fetch_models.py        # one-time, hash-pinned
+sudo ./scripts/install-uinput.sh      # udev rule + input group, then re-login
+python main.py                          # headless; --preview for debug window
+python ui/reader_remote.py             # GTK4 control window + first-run
 ```
 
-## License
+v1 target: **Kavita web, scroll layout** — force scroll mode once,
+then palm-hold = PageDown, fist-hold = PageUp, thumbs-up ×2 =
+bookmark, ILoveYou = wake/undo, palm-cover = sleep.
 
-MIT License
+## How it works
+
+`main.py` loop (5 FPS idle poll → burst on hand) → HandLandmarker
+VIDEO → joint-angle features → pure `Recognizer` (holds + swipe
+FSM, score-gated) → `Gate` (reserved wake, vetoes, cooldown, undo)
+→ evdev `UInput` (`MangaSwiper` device, allowlisted keys only).
+Focus guard suppresses keys unless the reader is focused.
+
+## Verify
+
+```
+python -m pytest tests/            # 20 tests, incl. replay harness
+python scripts/record_eval.py --label dinner_1 --seconds 300
+```
+
+Eval: 0 false fires / 3 meal sessions, miss < 5%, p95 < 300 ms.
+Landmark JSONL lives in `~/.local/share/manga-swiper/eval/`
+(opt-in, never committed). Privacy guarantees in the design doc:
+`docs/superpowers/specs/2026-11-27-hands-free-reader-remote-design.md`.
+
+## Autostart
+
+Copy `packaging/reader-remote.service` to
+`~/.config/systemd/user/` (or enable from the UI), then
+`systemctl --user enable --now reader-remote`.

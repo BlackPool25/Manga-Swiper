@@ -1,4 +1,6 @@
-venv
-.idea
-__pycache__
-STT
+.idea/
+__pycache__/
+.venv/
+*.jsonl
+*.mp4
+models/*.task
