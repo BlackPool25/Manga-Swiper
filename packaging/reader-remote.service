@@ -4,12 +4,12 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+Environment=PYTHONUNBUFFERED=1
 ExecStart=%h/Manga-Swiper/.venv/bin/python %h/Manga-Swiper/main.py
 Restart=always
 RestartSec=2
 StartLimitIntervalSec=60
 StartLimitBurst=3
-WatchdogSec=60
 NoNewPrivileges=true
 
 [Install]

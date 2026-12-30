@@ -1,6 +1,9 @@
 """Generate deterministic JSONL fixtures for the replay harness."""
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.landmark_factory import (hold_sequence, reach_through, frame,
                                     PALM, FIST)

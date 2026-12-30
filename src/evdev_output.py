@@ -63,7 +63,7 @@ class _CtypesBackend:
         fcntl.ioctl(self._fd, 0x40045564, EV_KEY)  # UI_SET_EVBIT
         dev = struct.pack("80sHHHHI64i64i64i64i",
                           DEVICE_NAME.encode()[:79], 3, 1, 1, 1, 0,
-                          *([0] * 256))
+                          *([0] * 256))  # name, bus/vendor/product/version, ff, abs*4
         os.write(self._fd, dev)
         fcntl.ioctl(self._fd, ord("U") << 8 | 1)  # UI_DEV_CREATE
 
@@ -91,9 +91,7 @@ class _CtypesBackend:
 
 class EvdevOutput:
     def __init__(self, keys: list[str] | None = None, dry_run: bool = False):
-        keys = keys or ["pagedown", "pageup", "left", "right", "ctrl",
-                        "shift", "b", "esc", "f11"] + \
-            [f"f{i}" for i in range(13, 25)]
+        keys = keys or list(ALLOWLIST)
         unknown = [k for k in keys if k not in ALLOWLIST]
         if unknown:
             raise KeyNotAllowedError(f"not allowlisted: {unknown}")

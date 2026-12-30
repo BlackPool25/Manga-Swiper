@@ -4,3 +4,5 @@ __pycache__/
 *.jsonl
 *.mp4
 models/*.task
+models/*.tflite
+models/*.part

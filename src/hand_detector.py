@@ -1,18 +1,20 @@
-"""HandLandmarker in VIDEO mode with score exposure + pinned model.
+"""MediaPipe GestureRecognizer in VIDEO mode (landmarks + canned
+gesture classifier + scores), pinned model, fail-closed SHA-256.
 
-Fail-closed SHA-256: vendored models/ first, then user-data fallback
-download (verified before use). close() actually releases.
+Canned labels map 1:1 onto the engine vocabulary: Open_Palm,
+Closed_Fist, Victory, Thumb_Up, ILoveYou, Pointing_Up, None.
 """
 from __future__ import annotations
 import hashlib
+from dataclasses import dataclass, field
 from pathlib import Path
-from dataclasses import dataclass
 import urllib.request
 
-MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
-MODEL_FILENAME = "hand_landmarker.task"
+MODEL_SHA256 = "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482"
+MODEL_FILENAME = "gesture_recognizer.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/"
-             "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task")
+             "gesture_recognizer/gesture_recognizer/float16/1/"
+             "gesture_recognizer.task")
 
 REPO_MODELS = Path(__file__).parent.parent / "models"
 DATA_MODELS = Path.home() / ".local" / "share" / "manga-swiper" / "models"
@@ -31,6 +33,9 @@ class HandResult:
     tracking_confidence: float
     frame_w: int
     frame_h: int
+    gesture_name: str = "None"
+    gesture_score: float = 0.0
+    world_landmarks: list = field(default_factory=list)
 
 
 def _sha256(path: Path) -> str:
@@ -50,20 +55,25 @@ def ensure_model(filename: str = MODEL_FILENAME, url: str = MODEL_URL,
             return str(cand)
     DATA_MODELS.mkdir(parents=True, exist_ok=True)
     dest = DATA_MODELS / filename
-    urllib.request.urlretrieve(url, dest)
-    if expected and _sha256(dest) != expected:
-        dest.unlink()
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    urllib.request.urlretrieve(url, tmp)
+    if expected and _sha256(tmp) != expected:
+        tmp.unlink(missing_ok=True)
         raise ModelIntegrityError("downloaded model failed hash check")
+    tmp.replace(dest)
     return str(dest)
 
 
+def _swap_handedness(name: str) -> str:
+    if name == "Left":
+        return "Right"
+    if name == "Right":
+        return "Left"
+    return name
+
+
 class HandDetector:
-    WRIST = 0
-    THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
-    INDEX_MCP, INDEX_PIP, INDEX_DIP, INDEX_TIP = 5, 6, 7, 8
-    MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP = 9, 10, 11, 12
-    RING_MCP, RING_PIP, RING_DIP, RING_TIP = 13, 14, 15, 16
-    PINKY_MCP, PINKY_PIP, PINKY_DIP, PINKY_TIP = 17, 18, 19, 20
+    """Thin wrapper around MediaPipe GestureRecognizer (VIDEO mode)."""
 
     def __init__(self, min_detection_confidence=0.5,
                  min_tracking_confidence=0.5, max_num_hands=2):
@@ -72,35 +82,51 @@ class HandDetector:
         from mediapipe.tasks.python import vision
         self._mp = mp
         model = ensure_model()
-        opts = vision.HandLandmarkerOptions(
+        opts = vision.GestureRecognizerOptions(
             base_options=python.BaseOptions(model_asset_path=model),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=max_num_hands,
             min_hand_detection_confidence=min_detection_confidence,
-            min_tracking_confidence=min_tracking_confidence,
             min_hand_presence_confidence=min_detection_confidence,
+            min_tracking_confidence=min_tracking_confidence,
         )
-        self.detector = vision.HandLandmarker.create_from_options(opts)
+        self.detector = vision.GestureRecognizer.create_from_options(opts)
         self.min_presence = min_detection_confidence
 
-    def detect_for_video(self, frame_bgr, ts_ms: int):
-        """frame_bgr: already mirrored. Returns list[HandResult]."""
-        import numpy as np
+    def detect_for_video(self, frame_bgr, ts_ms: int, mirrored: bool = True):
+        """frame_bgr: BGR frame. Returns list[HandResult].
+
+        MediaPipe assumes mirrored input for handedness; when the caller
+        passes a horizontally flipped (selfie) frame we swap labels so
+        Left/Right refer to the reader's real hands.
+        """
         h, w = frame_bgr.shape[:2]
         rgb = frame_bgr[:, :, ::-1].copy()
-        img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB,
-                             data=rgb)
-        res = self.detector.detect_for_video(img, ts_ms)
+        img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
+        res = self.detector.recognize_for_video(img, int(ts_ms))
         out = []
         for i, hl in enumerate(res.hand_landmarks or []):
             hand = res.handedness[i][0] if res.handedness else None
+            hname = hand.category_name if hand else "Unknown"
+            if mirrored:
+                hname = _swap_handedness(hname)
+            gest = None
+            if res.gestures and i < len(res.gestures) and res.gestures[i]:
+                gest = res.gestures[i][0]
+            world = (res.hand_world_landmarks[i]
+                     if getattr(res, "hand_world_landmarks", None)
+                     and i < len(res.hand_world_landmarks) else [])
             out.append(HandResult(
                 landmarks=[(p.x, p.y, p.z) for p in hl],
-                handedness=hand.category_name if hand else "Unknown",
+                handedness=hname,
                 handedness_score=float(hand.score) if hand else 0.0,
-                presence_score=float(res.hand_presence[i][0].score)
-                if getattr(res, "hand_presence", None) else 1.0,
-                tracking_confidence=1.0, frame_w=w, frame_h=h))
+                presence_score=1.0,
+                tracking_confidence=1.0,
+                frame_w=w, frame_h=h,
+                gesture_name=gest.category_name if gest else "None",
+                gesture_score=float(gest.score) if gest else 0.0,
+                world_landmarks=[(p.x, p.y, p.z) for p in world],
+            ))
         return out
 
     def close(self):

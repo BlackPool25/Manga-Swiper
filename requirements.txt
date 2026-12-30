@@ -2,5 +2,5 @@
 mediapipe>=0.10.14
 opencv-python>=4.9.0
 numpy>=1.26
-evdev>=1.6 ; platform_system == "Linux"
-PyGObject>=3.44 ; platform_system == "Linux"  # GTK4 UI only
+# evdev is optional: used if installed, otherwise pure-stdlib ctypes uinput
+# UI uses system python3 + PyGObject (gir1.2-gtk-4.0 / gir1.2-adw-1)
